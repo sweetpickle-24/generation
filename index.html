@@ -360,9 +360,9 @@
         <div class="ctrl-group">
           <div class="ctrl-label">Presets</div>
           <div class="preset-grid">
-            <button class="preset-btn" data-rd-preset="spots">Spots</button>
+            <button class="preset-btn active" data-rd-preset="spots">Spots</button>
             <button class="preset-btn" data-rd-preset="stripes">Stripes</button>
-            <button class="preset-btn active" data-rd-preset="worms">Worms</button>
+            <button class="preset-btn" data-rd-preset="worms">Worms</button>
             <button class="preset-btn" data-rd-preset="holes">Holes</button>
             <button class="preset-btn" data-rd-preset="labyrinth">Maze</button>
             <button class="preset-btn" data-rd-preset="chaos">Chaos</button>
@@ -588,224 +588,7 @@ function tickFPS() {
   const SIM_W = 512, SIM_H = 512;
   canvas.width = SIM_W; canvas.height = SIM_H;
 
-  const gl = canvas.getContext('webgl', {
-    antialias: false, preserveDrawingBuffer: false, powerPreference: 'high-performance'
-  });
-  if (!gl) { console.error('WebGL not supported'); return; }
-
-  // ── Shader sources ──
-  const VERT_SRC = `
-    attribute vec2 a_pos;
-    varying vec2 v_uv;
-    void main() {
-      v_uv = a_pos * 0.5 + 0.5;
-      gl_Position = vec4(a_pos, 0.0, 1.0);
-    }
-  `;
-
-  const SIM_FRAG = `
-    precision highp float;
-    uniform sampler2D u_tex;
-    uniform vec2 u_res;
-    uniform float u_f;
-    uniform float u_k;
-    uniform float u_dA;
-    uniform float u_dB;
-    uniform float u_dt;
-    varying vec2 v_uv;
-
-    void main() {
-      vec2 px = 1.0 / u_res;
-      vec4 center = texture2D(u_tex, v_uv);
-      float a = center.r;
-      float b = center.g;
-
-      // Laplacian with 9-point stencil
-      vec4 n  = texture2D(u_tex, v_uv + vec2(0.0,  px.y));
-      vec4 s  = texture2D(u_tex, v_uv + vec2(0.0, -px.y));
-      vec4 e  = texture2D(u_tex, v_uv + vec2( px.x, 0.0));
-      vec4 w  = texture2D(u_tex, v_uv + vec2(-px.x, 0.0));
-      vec4 ne = texture2D(u_tex, v_uv + vec2( px.x,  px.y));
-      vec4 nw = texture2D(u_tex, v_uv + vec2(-px.x,  px.y));
-      vec4 se = texture2D(u_tex, v_uv + vec2( px.x, -px.y));
-      vec4 sw = texture2D(u_tex, v_uv + vec2(-px.x, -px.y));
-
-      float lapA = (n.r + s.r + e.r + w.r) * 0.2
-                 + (ne.r + nw.r + se.r + sw.r) * 0.05
-                 - center.r;
-      float lapB = (n.g + s.g + e.g + w.g) * 0.2
-                 + (ne.g + nw.g + se.g + sw.g) * 0.05
-                 - center.g;
-
-      float abb = a * b * b;
-      float da = u_dA * lapA - abb + u_f * (1.0 - a);
-      float db = u_dB * lapB + abb - (u_f + u_k) * b;
-
-      float na2 = clamp(a + da * u_dt, 0.0, 1.0);
-      float nb2 = clamp(b + db * u_dt, 0.0, 1.0);
-
-      gl_FragColor = vec4(na2, nb2, 0.0, 1.0);
-    }
-  `;
-
-  const DRAW_FRAG = `
-    precision highp float;
-    uniform sampler2D u_tex;
-    uniform int u_palette;
-    varying vec2 v_uv;
-
-    vec3 palette_ocean(float t) {
-      // Dark blue -> cyan -> white-teal
-      vec3 a = vec3(0.02, 0.05, 0.15);
-      vec3 b = vec3(0.1, 0.4, 0.7);
-      vec3 c = vec3(0.6, 0.9, 1.0);
-      if (t < 0.5) return mix(a, b, t * 2.0);
-      return mix(b, c, (t - 0.5) * 2.0);
-    }
-
-    vec3 palette_plasma(float t) {
-      // Dark -> magenta -> cyan
-      float r = 0.5 - 0.5*cos(6.28318*(t*0.8 + 0.0));
-      float g = 0.5 - 0.5*cos(6.28318*(t*0.8 + 0.33));
-      float b2 = 0.5 + 0.5*cos(6.28318*(t*0.8 + 0.6));
-      return vec3(r * 0.8 + 0.05, g * 0.3, b2 * 0.9 + 0.1);
-    }
-
-    vec3 palette_ember(float t) {
-      vec3 a = vec3(0.05, 0.01, 0.0);
-      vec3 b = vec3(0.8, 0.15, 0.0);
-      vec3 c = vec3(1.0, 0.85, 0.3);
-      if (t < 0.5) return mix(a, b, t * 2.0);
-      return mix(b, c, (t - 0.5) * 2.0);
-    }
-
-    vec3 palette_matrix(float t) {
-      float g = pow(t, 0.7);
-      return vec3(0.0, g * 0.9 + t * 0.1, g * 0.2);
-    }
-
-    void main() {
-      vec4 state = texture2D(u_tex, v_uv);
-      float a = state.r;
-      float b = state.g;
-      // Use B - A mapped to 0..1 for color
-      float v = clamp(b - a * 0.3 + 0.5, 0.0, 1.0);
-      // Extra: use B directly for a nice glow
-      float glow = pow(b, 1.5);
-
-      vec3 col;
-      if (u_palette == 0)      col = palette_ocean(v);
-      else if (u_palette == 1) col = palette_plasma(v);
-      else if (u_palette == 2) col = palette_ember(v);
-      else                     col = palette_matrix(v);
-
-      // Subtle glow amplification
-      col += col * glow * 0.4;
-      col = clamp(col, 0.0, 1.0);
-
-      gl_FragColor = vec4(col, 1.0);
-    }
-  `;
-
-  // ── Compile shaders ──
-  function compile(type, src) {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
-      throw new Error(gl.getShaderInfoLog(s));
-    return s;
-  }
-  function program(vs, fs) {
-    const p = gl.createProgram();
-    gl.attachShader(p, vs); gl.attachShader(p, fs);
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS))
-      throw new Error(gl.getProgramInfoLog(p));
-    return p;
-  }
-
-  const vert = compile(gl.VERTEX_SHADER, VERT_SRC);
-  const simProg = program(vert, compile(gl.FRAGMENT_SHADER, SIM_FRAG));
-  const drawProg = program(vert, compile(gl.FRAGMENT_SHADER, DRAW_FRAG));
-
-  // ── Full-screen quad ──
-  const quad = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
-
-  function bindQuad(prog) {
-    const loc = gl.getAttribLocation(prog, 'a_pos');
-    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  }
-
-  // ── Textures & framebuffers ──
-  function makeTexFB() {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SIM_W, SIM_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    const fb = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    return { tex, fb };
-  }
-
-  let bufA = makeTexFB();
-  let bufB = makeTexFB();
-
-  // ── Initialize with scattered B-seeds across the whole canvas ──
-  function initTexture() {
-    const data = new Uint8Array(SIM_W * SIM_H * 4);
-    // Fill with A=1, B=0
-    for (let i = 0; i < data.length; i += 4) {
-      data[i] = 255; data[i+1] = 0; data[i+2] = 0; data[i+3] = 255;
-    }
-    // Scatter seed blobs
-    const numSeeds = 14 + Math.floor(Math.random() * 10);
-    for (let s = 0; s < numSeeds; s++) {
-      const sx = Math.floor(Math.random() * SIM_W);
-      const sy = Math.floor(Math.random() * SIM_H);
-      const R  = 6 + Math.floor(Math.random() * 12);
-      for (let dy = -R; dy <= R; dy++) {
-        for (let dx = -R; dx <= R; dx++) {
-          if (dx*dx + dy*dy > R*R) continue;
-          const px = ((sx+dx)+SIM_W) % SIM_W;
-          const py = ((sy+dy)+SIM_H) % SIM_H;
-          const i4 = (py * SIM_W + px) * 4;
-          data[i4] = 0; data[i4+1] = 255;
-        }
-      }
-    }
-    [bufA, bufB].forEach(buf => {
-      gl.bindTexture(gl.TEXTURE_2D, buf.tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SIM_W, SIM_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-    });
-  }
-
-  // ── Inject B-seeds at a pixel position (click / auto-seed) ──
-  function injectSeed(cx, cy, R) {
-    R = R || 10;
-    cx = Math.max(R, Math.min(SIM_W - R - 1, cx));
-    cy = Math.max(R, Math.min(SIM_H - R - 1, cy));
-    const size = R * 2 + 1;
-    const patch = new Uint8Array(size * size * 4);
-    for (let i = 0; i < patch.length; i += 4) {
-      patch[i] = 0; patch[i+1] = 255; patch[i+2] = 0; patch[i+3] = 255;
-    }
-    [bufA, bufB].forEach(buf => {
-      gl.bindTexture(gl.TEXTURE_2D, buf.tex);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, cx - R, cy - R, size, size,
-                       gl.RGBA, gl.UNSIGNED_BYTE, patch);
-    });
-  }
-
-  // ── RD Presets ──
+  // ── State (declared first so listeners can reference it) ──
   const RD_PRESETS = {
     spots:     { f: 0.035, k: 0.065, dA: 1.0, dB: 0.5 },
     stripes:   { f: 0.026, k: 0.051, dA: 1.0, dB: 0.5 },
@@ -814,61 +597,95 @@ function tickFPS() {
     labyrinth: { f: 0.029, k: 0.057, dA: 1.0, dB: 0.5 },
     chaos:     { f: 0.026, k: 0.060, dA: 1.0, dB: 0.46 },
   };
-
   const PALETTES = { ocean: 0, plasma: 1, ember: 2, matrix: 3 };
-
-  // ── State — start with Worms preset (continuously moving, never reaches fixed point) ──
-  let rdParams = { f: 0.078, k: 0.061, dA: 1.0, dB: 0.5, dt: 1.0, speed: 4, palette: 0 };
+  let rdParams = { f: 0.035, k: 0.065, dA: 1.0, dB: 0.5, speed: 4, palette: 0 };
   let rdRunning = true;
+  let glReady = false;
 
-  function applyPreset(name) {
-    const p = RD_PRESETS[name];
-    rdParams.f = p.f; rdParams.k = p.k;
-    rdParams.dA = p.dA; rdParams.dB = p.dB;
-    syncRDSliders();
-    initTexture();
-  }
+  // ── GL objects (populated after init) ──
+  let gl, bufA, bufB, simProg, drawProg;
 
-  function syncRDSliders() {
-    $('rd-f').value = rdParams.f;         $('rd-f-val').textContent = rdParams.f.toFixed(3);
-    $('rd-k').value = rdParams.k;         $('rd-k-val').textContent = rdParams.k.toFixed(3);
-    $('rd-da').value = rdParams.dA;       $('rd-da-val').textContent = rdParams.dA.toFixed(2);
-    $('rd-db').value = rdParams.dB;       $('rd-db-val').textContent = rdParams.dB.toFixed(2);
+  function syncSliders() {
+    $('rd-f').value    = rdParams.f;     $('rd-f-val').textContent  = rdParams.f.toFixed(3);
+    $('rd-k').value    = rdParams.k;     $('rd-k-val').textContent  = rdParams.k.toFixed(3);
+    $('rd-da').value   = rdParams.dA;    $('rd-da-val').textContent = rdParams.dA.toFixed(2);
+    $('rd-db').value   = rdParams.dB;    $('rd-db-val').textContent = rdParams.dB.toFixed(2);
     $('rd-speed').value = rdParams.speed; $('rd-speed-val').textContent = rdParams.speed + '×';
   }
 
-  // ── Slider listeners ──
-  function rdSlider(id, valId, param, fmt) {
-    $(id).addEventListener('input', e => {
-      rdParams[param] = parseFloat(e.target.value);
-      $(valId).textContent = fmt(rdParams[param]);
+  function initTexture() {
+    if (!glReady) return;
+    const data = new Uint8Array(SIM_W * SIM_H * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 255; data[i+1] = 0; data[i+2] = 0; data[i+3] = 255;
+    }
+    // Center blob of random noise — same approach that worked before
+    const cx = SIM_W >> 1, cy = SIM_H >> 1;
+    const R = SIM_W * 0.18;
+    for (let y = 0; y < SIM_H; y++) {
+      for (let x = 0; x < SIM_W; x++) {
+        const dx = x - cx, dy = y - cy;
+        if (dx*dx + dy*dy < R*R && Math.random() < 0.4) {
+          const i4 = (y * SIM_W + x) * 4;
+          data[i4] = 0; data[i4+1] = 255;
+        }
+      }
+    }
+    // Extra scattered seeds outside center
+    for (let s = 0; s < 8; s++) {
+      const sx = Math.floor(Math.random() * SIM_W);
+      const sy = Math.floor(Math.random() * SIM_H);
+      const r  = 5 + Math.floor(Math.random() * 8);
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        if (dx*dx + dy*dy > r*r) continue;
+        const px = ((sx+dx)+SIM_W) % SIM_W, py = ((sy+dy)+SIM_H) % SIM_H;
+        const i4 = (py * SIM_W + px) * 4;
+        data[i4] = 0; data[i4+1] = 255;
+      }
+    }
+    [bufA, bufB].forEach(buf => {
+      gl.bindTexture(gl.TEXTURE_2D, buf.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SIM_W, SIM_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     });
   }
-  rdSlider('rd-f',  'rd-f-val',  'f',   v => v.toFixed(3));
-  rdSlider('rd-k',  'rd-k-val',  'k',   v => v.toFixed(3));
-  rdSlider('rd-da', 'rd-da-val', 'dA',  v => v.toFixed(2));
-  rdSlider('rd-db', 'rd-db-val', 'dB',  v => v.toFixed(2));
-  $('rd-speed').addEventListener('input', e => {
-    rdParams.speed = parseInt(e.target.value);
-    $('rd-speed-val').textContent = rdParams.speed + '×';
-  });
 
-  // ── Preset buttons ──
-  qsa('[data-rd-preset]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      qsa('[data-rd-preset]').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      applyPreset(btn.dataset.rdPreset);
+  function injectSeed(cx, cy, r) {
+    if (!glReady) return;
+    r = r || 10;
+    cx = Math.max(r, Math.min(SIM_W - r - 1, cx));
+    cy = Math.max(r, Math.min(SIM_H - r - 1, cy));
+    const size = r * 2 + 1;
+    const patch = new Uint8Array(size * size * 4);
+    for (let i = 0; i < patch.length; i += 4) {
+      patch[i] = 0; patch[i+1] = 255; patch[i+2] = 0; patch[i+3] = 255;
+    }
+    [bufA, bufB].forEach(buf => {
+      gl.bindTexture(gl.TEXTURE_2D, buf.tex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, cx - r, cy - r, size, size, gl.RGBA, gl.UNSIGNED_BYTE, patch);
     });
-  });
+  }
 
-  qsa('[data-rd-pal]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      qsa('[data-rd-pal]').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      rdParams.palette = PALETTES[btn.dataset.rdPal];
-    });
-  });
+  // ── Attach ALL listeners now, before any GL work ──
+  $('rd-f').addEventListener('input',  e => { rdParams.f  = parseFloat(e.target.value); $('rd-f-val').textContent  = rdParams.f.toFixed(3); });
+  $('rd-k').addEventListener('input',  e => { rdParams.k  = parseFloat(e.target.value); $('rd-k-val').textContent  = rdParams.k.toFixed(3); });
+  $('rd-da').addEventListener('input', e => { rdParams.dA = parseFloat(e.target.value); $('rd-da-val').textContent = rdParams.dA.toFixed(2); });
+  $('rd-db').addEventListener('input', e => { rdParams.dB = parseFloat(e.target.value); $('rd-db-val').textContent = rdParams.dB.toFixed(2); });
+  $('rd-speed').addEventListener('input', e => { rdParams.speed = parseInt(e.target.value); $('rd-speed-val').textContent = rdParams.speed + '×'; });
+
+  qsa('[data-rd-preset]').forEach(btn => btn.addEventListener('click', () => {
+    qsa('[data-rd-preset]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const p = RD_PRESETS[btn.dataset.rdPreset];
+    rdParams.f = p.f; rdParams.k = p.k; rdParams.dA = p.dA; rdParams.dB = p.dB;
+    syncSliders();
+    initTexture();
+  }));
+
+  qsa('[data-rd-pal]').forEach(btn => btn.addEventListener('click', () => {
+    qsa('[data-rd-pal]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    rdParams.palette = PALETTES[btn.dataset.rdPal];
+  }));
 
   $('rd-play').addEventListener('click', () => {
     rdRunning = !rdRunning;
@@ -877,74 +694,171 @@ function tickFPS() {
   });
   $('rd-reset').addEventListener('click', initTexture);
 
-  // ── Click canvas to inject B seeds ──
   canvas.addEventListener('click', e => {
     const rect = canvas.getBoundingClientRect();
-    const sx = Math.round(((e.clientX - rect.left)  / rect.width)  * SIM_W);
-    const sy = Math.round(((e.clientY - rect.top)   / rect.height) * SIM_H);
+    const sx = Math.round(((e.clientX - rect.left) / rect.width)  * SIM_W);
+    const sy = Math.round(((e.clientY - rect.top)  / rect.height) * SIM_H);
     injectSeed(sx, SIM_H - sy, 14);
   });
 
-  // ── Simulate step ──
-  function rdStep() {
-    gl.useProgram(simProg);
-    bindQuad(simProg);
-    gl.viewport(0, 0, SIM_W, SIM_H);
-    gl.uniform2f(gl.getUniformLocation(simProg, 'u_res'), SIM_W, SIM_H);
-    gl.uniform1f(gl.getUniformLocation(simProg, 'u_f'),  rdParams.f);
-    gl.uniform1f(gl.getUniformLocation(simProg, 'u_k'),  rdParams.k);
-    gl.uniform1f(gl.getUniformLocation(simProg, 'u_dA'), rdParams.dA);
-    gl.uniform1f(gl.getUniformLocation(simProg, 'u_dB'), rdParams.dB);
-    gl.uniform1f(gl.getUniformLocation(simProg, 'u_dt'), 1.0);
+  syncSliders();
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, bufA.tex);
-    gl.uniform1i(gl.getUniformLocation(simProg, 'u_tex'), 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bufB.fb);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  // ── WebGL init (wrapped so a failure never breaks the buttons above) ──
+  try {
+    gl = canvas.getContext('webgl', { antialias: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+    if (!gl) throw new Error('WebGL not available');
 
-    // swap
-    const tmp = bufA; bufA = bufB; bufB = tmp;
-  }
-
-  // ── Draw to screen ──
-  function rdDraw() {
-    gl.useProgram(drawProg);
-    bindQuad(drawProg);
-    gl.viewport(0, 0, SIM_W, SIM_H);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, bufA.tex);
-    gl.uniform1i(gl.getUniformLocation(drawProg, 'u_tex'), 0);
-    gl.uniform1i(gl.getUniformLocation(drawProg, 'u_palette'), rdParams.palette);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  }
-
-  // ── Main loop ──
-  let rdLastSeed = 0;
-  function rdLoop(now) {
-    if (currentSystem === 'rd') {
-      if (rdRunning) {
-        for (let i = 0; i < rdParams.speed; i++) rdStep();
-        // Auto-inject a seed every ~12s to prevent pattern death
-        if (now - rdLastSeed > 12000) {
-          rdLastSeed = now;
-          injectSeed(
-            Math.floor(Math.random() * (SIM_W - 40) + 20),
-            Math.floor(Math.random() * (SIM_H - 40) + 20),
-            10
-          );
-        }
+    const VERT_SRC = `
+      attribute vec2 a_pos;
+      varying vec2 v_uv;
+      void main() {
+        v_uv = a_pos * 0.5 + 0.5;
+        gl_Position = vec4(a_pos, 0.0, 1.0);
       }
-      rdDraw();
-      tickFPS();
+    `;
+
+    const SIM_FRAG = `
+      precision highp float;
+      uniform sampler2D u_tex;
+      uniform vec2 u_res;
+      uniform float u_f, u_k, u_dA, u_dB;
+      varying vec2 v_uv;
+      void main() {
+        vec2 px = 1.0 / u_res;
+        vec4 c = texture2D(u_tex, v_uv);
+        float a = c.r, b = c.g;
+        float lapA = (texture2D(u_tex,v_uv+vec2(0,px.y)).r + texture2D(u_tex,v_uv-vec2(0,px.y)).r
+                    + texture2D(u_tex,v_uv+vec2(px.x,0)).r + texture2D(u_tex,v_uv-vec2(px.x,0)).r) * 0.2
+                   + (texture2D(u_tex,v_uv+vec2( px.x, px.y)).r + texture2D(u_tex,v_uv+vec2(-px.x, px.y)).r
+                    + texture2D(u_tex,v_uv+vec2( px.x,-px.y)).r + texture2D(u_tex,v_uv+vec2(-px.x,-px.y)).r) * 0.05
+                   - a;
+        float lapB = (texture2D(u_tex,v_uv+vec2(0,px.y)).g + texture2D(u_tex,v_uv-vec2(0,px.y)).g
+                    + texture2D(u_tex,v_uv+vec2(px.x,0)).g + texture2D(u_tex,v_uv-vec2(px.x,0)).g) * 0.2
+                   + (texture2D(u_tex,v_uv+vec2( px.x, px.y)).g + texture2D(u_tex,v_uv+vec2(-px.x, px.y)).g
+                    + texture2D(u_tex,v_uv+vec2( px.x,-px.y)).g + texture2D(u_tex,v_uv+vec2(-px.x,-px.y)).g) * 0.05
+                   - b;
+        float abb = a * b * b;
+        float na = clamp(a + u_dA * lapA - abb + u_f * (1.0 - a), 0.0, 1.0);
+        float nb = clamp(b + u_dB * lapB + abb - (u_f + u_k) * b, 0.0, 1.0);
+        gl_FragColor = vec4(na, nb, 0.0, 1.0);
+      }
+    `;
+
+    const DRAW_FRAG = `
+      precision highp float;
+      uniform sampler2D u_tex;
+      uniform float u_palette;
+      varying vec2 v_uv;
+      vec3 ocean(float t)  { return mix(mix(vec3(0.0,0.03,0.12),vec3(0.05,0.35,0.65),t*2.0), mix(vec3(0.05,0.35,0.65),vec3(0.55,0.9,1.0),(t-0.5)*2.0), step(0.5,t)); }
+      vec3 plasma(float t) { return vec3(0.5+0.5*sin(6.28*(t+0.0)), 0.15+0.15*sin(6.28*(t+0.33)), 0.5+0.5*sin(6.28*(t+0.6))); }
+      vec3 ember(float t)  { return mix(mix(vec3(0.04,0.0,0.0),vec3(0.85,0.12,0.0),t*2.0), mix(vec3(0.85,0.12,0.0),vec3(1.0,0.9,0.3),(t-0.5)*2.0), step(0.5,t)); }
+      vec3 matrix(float t) { float g=t*t*0.5+t*0.5; return vec3(0.0, g*0.85+t*0.15, g*0.18); }
+      void main() {
+        vec4 s = texture2D(u_tex, v_uv);
+        float t = clamp(s.g * 2.5, 0.0, 1.0);
+        vec3 col;
+        if      (u_palette < 0.5) col = ocean(t);
+        else if (u_palette < 1.5) col = plasma(t);
+        else if (u_palette < 2.5) col = ember(t);
+        else                      col = matrix(t);
+        col += col * s.g * 0.5;
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
+    }
+    function mkProg(vs, fs) {
+      const p = gl.createProgram();
+      gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      return p;
+    }
+
+    const vert = compile(gl.VERTEX_SHADER, VERT_SRC);
+    simProg  = mkProg(vert, compile(gl.FRAGMENT_SHADER, SIM_FRAG));
+    drawProg = mkProg(vert, compile(gl.FRAGMENT_SHADER, DRAW_FRAG));
+
+    const quad = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+
+    function bindQuad(prog) {
+      const loc = gl.getAttribLocation(prog, 'a_pos');
+      gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    }
+
+    function makeTexFB() {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SIM_W, SIM_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { tex, fb };
+    }
+
+    bufA = makeTexFB(); bufB = makeTexFB();
+    glReady = true;
+    initTexture();
+
+    function rdStep() {
+      gl.useProgram(simProg); bindQuad(simProg);
+      gl.viewport(0, 0, SIM_W, SIM_H);
+      gl.uniform2f(gl.getUniformLocation(simProg,'u_res'), SIM_W, SIM_H);
+      gl.uniform1f(gl.getUniformLocation(simProg,'u_f'),  rdParams.f);
+      gl.uniform1f(gl.getUniformLocation(simProg,'u_k'),  rdParams.k);
+      gl.uniform1f(gl.getUniformLocation(simProg,'u_dA'), rdParams.dA);
+      gl.uniform1f(gl.getUniformLocation(simProg,'u_dB'), rdParams.dB);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, bufA.tex);
+      gl.uniform1i(gl.getUniformLocation(simProg,'u_tex'), 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, bufB.fb);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      const tmp = bufA; bufA = bufB; bufB = tmp;
+    }
+
+    function rdDraw() {
+      gl.useProgram(drawProg); bindQuad(drawProg);
+      gl.viewport(0, 0, SIM_W, SIM_H);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, bufA.tex);
+      gl.uniform1i(gl.getUniformLocation(drawProg,'u_tex'), 0);
+      gl.uniform1f(gl.getUniformLocation(drawProg,'u_palette'), rdParams.palette);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    let lastSeed = 0;
+    function rdLoop(now) {
+      if (currentSystem === 'rd') {
+        if (rdRunning) {
+          for (let i = 0; i < rdParams.speed; i++) rdStep();
+          if (now - lastSeed > 10000) {
+            lastSeed = now;
+            injectSeed(Math.floor(Math.random()*(SIM_W-60)+30), Math.floor(Math.random()*(SIM_H-60)+30), 10);
+          }
+        }
+        rdDraw();
+        tickFPS();
+      }
+      requestAnimationFrame(rdLoop);
     }
     requestAnimationFrame(rdLoop);
-  }
 
-  syncRDSliders();
-  initTexture();
-  rdLoop();
+  } catch(e) {
+    console.error('RD init failed:', e);
+  }
 })();
 
 
